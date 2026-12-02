@@ -1,0 +1,86 @@
+name: Synthetic admission
+run-name: Symphony ${{ inputs.intent }} ${{ inputs.expected_head }} ${{ inputs.expected_base }}
+on:
+  workflow_dispatch:
+    inputs:
+      intent:
+        required: true
+        type: string
+      pull_request:
+        required: true
+        type: string
+      expected_head:
+        required: true
+        type: string
+      expected_base:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  INTENT: ${{ inputs.intent }}
+  PR_NUMBER: ${{ inputs.pull_request }}
+  HEAD_SHA: ${{ inputs.expected_head }}
+  BASE_SHA: ${{ inputs.expected_base }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - &check
+        name: Check current candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/trusted-workflows ]]
+          [[ "$GITHUB_REPOSITORY" == Stacked-Technology/symphony-admission-fixture ]]
+
+          [[ "$INTENT" =~ ^[0-9a-f]{64}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          api() {
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 4 --max-time 10 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2026-03-10' "https://api.github.com/repos/$GITHUB_REPOSITORY/$1"
+          }
+          api "pulls/$PR_NUMBER" | jq -e --arg repo "$GITHUB_REPOSITORY" --arg h "$HEAD_SHA" --arg b "$BASE_SHA" '
+            .state == "open" and .draft == false and .head.repo.full_name == $repo
+            and .base.repo.full_name == $repo and .base.ref == "main"
+            and .head.sha == $h and .base.sha == $b
+          ' >/dev/null
+          api 'branches/main' | jq -e --arg b "$BASE_SHA" '.name == "main" and .commit.sha == $b' >/dev/null
+
+  validation:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - *check
+      - name: Verify only the synthetic marker and its literal bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 4 --max-time 10 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2026-03-10' "https://api.github.com/repos/$GITHUB_REPOSITORY/$1"
+          }
+          api "compare/$BASE_SHA...$HEAD_SHA" | jq -e --arg b "$BASE_SHA" --arg h "$HEAD_SHA" '
+            .status == "ahead" and .ahead_by == 1 and .behind_by == 0
+            and .base_commit.sha == $b and .merge_base_commit.sha == $b
+            and [.commits[].sha] == [$h]
+            and ([.files[] | [.filename, .status]] == [["marker.txt", "added"]])
+          ' >/dev/null
+          api "contents/marker.txt?ref=$HEAD_SHA" | jq -e '
+            .type == "file" and .encoding == "base64" and (.content | gsub("\\n"; "")) == "c3ltcGhvbnktZml4dHVyZQo="
+          ' >/dev/null
+      - *check
