@@ -9,13 +9,14 @@ permissions:
 
 jobs:
   exact-public-marker:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'publisher-proof-head'
+    if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'publisher-proof-candidate/')
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Verify the exact synthetic marker
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
@@ -29,7 +30,8 @@ jobs:
               "https://api.github.com/repos/$GITHUB_REPOSITORY/$1"
           }
           api 'branches/publisher-proof-base' | jq -e --arg sha "$BASE_SHA" '.commit.sha == $sha' >/dev/null
-          api 'branches/publisher-proof-head' | jq -e --arg sha "$HEAD_SHA" '.commit.sha == $sha' >/dev/null
+          [[ "$HEAD_REF" == "publisher-proof-candidate/$HEAD_SHA" ]]
+          api "branches/publisher-proof-candidate%2F$HEAD_SHA" | jq -e --arg sha "$HEAD_SHA" '.commit.sha == $sha' >/dev/null
           api "compare/$BASE_SHA...$HEAD_SHA" | jq -e --arg b "$BASE_SHA" --arg h "$HEAD_SHA" '
             .status == "ahead" and .ahead_by == 1 and .behind_by == 0
             and .base_commit.sha == $b and .merge_base_commit.sha == $b
