@@ -1,0 +1,42 @@
+name: Synthetic publish proof
+on:
+  pull_request:
+    branches: [publisher-proof-base]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-public-marker:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'publisher-proof-head'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify the exact synthetic marker
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == Stacked-Technology/symphony-admission-fixture ]]
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          api() {
+            curl --fail --silent --show-error --proto '=https' \
+              --connect-timeout 5 --max-time 15 -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/$1"
+          }
+          api 'branches/publisher-proof-base' | jq -e --arg sha "$BASE_SHA" '.commit.sha == $sha' >/dev/null
+          api 'branches/publisher-proof-head' | jq -e --arg sha "$HEAD_SHA" '.commit.sha == $sha' >/dev/null
+          api "compare/$BASE_SHA...$HEAD_SHA" | jq -e --arg b "$BASE_SHA" --arg h "$HEAD_SHA" '
+            .status == "ahead" and .ahead_by == 1 and .behind_by == 0
+            and .base_commit.sha == $b and .merge_base_commit.sha == $b
+            and [.commits[].sha] == [$h]
+            and [.files[] | [.filename, .status]] == [["publisher-proof-marker.txt", "added"]]
+          ' >/dev/null
+          api "contents/publisher-proof-marker.txt?ref=$HEAD_SHA" | jq -e '
+            .type == "file" and .encoding == "base64"
+            and (.content | gsub("\\n"; "") | @base64d) == "symphony-publisher-proof\n"
+          ' >/dev/null
